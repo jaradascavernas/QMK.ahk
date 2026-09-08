@@ -322,7 +322,10 @@ const hotstrings = struct {
                         .trigger_start = matched.trigger_start,
                         .trigger_len = entry.trigger.len,
                         .end_char = matched.end_char,
-                        .backspace_count = if (entry.options.do_backspace) entry.trigger.len + matched.end_len else 0,
+                        // The ending character has already been forwarded by the
+                        // captured key event.  Only erase the trigger itself;
+                        // including matched.end_len would erase the separator too.
+                        .backspace_count = if (entry.options.do_backspace) entry.trigger.len else 0,
                         .omit_end_char = entry.options.omit_end_char and entry.options.end_char_required,
                     };
                 }
@@ -795,10 +798,21 @@ fn precompiledHotstringOptionBits(options: anytype, suspend_exempt: bool) u32 {
     return bits;
 }
 
-// Generated Zig literals are emitted as zero-terminated UTF-16 arrays so they
-// are safe to inspect as strings. QMKCore's runtime storage, however, stores
-// text as a counted slice and owns its terminator separately. Normalize at the
-// compiled-data boundary so a terminator is never treated as user text.
+// The transpiler emits literal replacement payloads as UTF-8 byte values in
+// the generated u16-shaped field. QMKCore stores replacements as counted
+// UTF-8, so copy those bytes without a second UTF-16 encoding pass.
+fn precompiledUtf8Alloc(text: []const u16) ![]const u8 {
+    const span_len: usize = if (text.len != 0 and text[text.len - 1] == 0) text.len - 1 else text.len;
+    if (span_len == 0) return "";
+    const bytes = try gAlloc.alloc(u8, span_len);
+    errdefer gAlloc.free(bytes);
+    for (text[0..span_len], 0..) |unit, i| {
+        if (unit > 0xFF) return error.InvalidGeneratedUtf8Payload;
+        bytes[i] = @intCast(unit);
+    }
+    return bytes;
+}
+
 fn precompiledU16Span(text: []const u16) []const u16 {
     if (text.len != 0 and text[text.len - 1] == 0)
         return text[0 .. text.len - 1];
@@ -829,7 +843,7 @@ fn appendTypedPrecompiledHotstring(row: anytype) bool {
     };
     var replacement: []const u8 = "";
     if (row.replacement.len != 0) {
-        replacement = utf16ToUtf8Alloc(precompiledU16Span(row.replacement)) catch {
+        replacement = precompiledUtf8Alloc(row.replacement) catch {
             g_runtimeHotstringLen -= 1;
             return false;
         };
@@ -7109,9 +7123,6 @@ fn sendHotstringInterceptionText(match: hotstrings.HotstringMatch, entry: hotstr
     for (entry.replacement) |byte| {
         hotstringAddAsciiTap(byte);
     }
-    if (!match.omit_end_char and match.end_char != 0) {
-        hotstringAddAsciiTap(match.end_char);
-    }
     ringSendAtomic();
 }
 
@@ -7488,16 +7499,23 @@ fn sendHotstringPaste(match: hotstrings.HotstringMatch, entry: hotstrings.Hotstr
         ringAddTapWithInfoTagged(VK_BACK, AHK_SENDLEVEL_2, 0);
     }
     if (held_mod_mask != 0) ringAddModifierRelease(held_mod_mask, AHK_SENDLEVEL_2);
+    ringSendAtomic();
+    Sleep(10);
+
+    // Keep Ctrl-down, V, and Ctrl-up in their own packet.  Some target
+    // windows can see only V when deletion and the paste chord share a packet.
+    ringReset();
     ringAddKeyWithInfoTagged(VK_CONTROL, 0, AHK_SENDLEVEL_2, 0);
     ringAddTapWithInfoTagged(0x56, AHK_SENDLEVEL_2, 0);
     ringAddKeyWithInfoTagged(VK_CONTROL, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2, 0);
-    // End char before the restore, so a physically held Shift cannot capitalize
-    // it on the way back down.
-    if (!match.omit_end_char and match.end_char != 0) {
-        hotstringAddAsciiTap(match.end_char);
-    }
-    if (held_mod_mask != 0) ringAddModifierRestore(held_mod_mask, AHK_SENDLEVEL_2);
     ringSendAtomic();
+    Sleep(10);
+
+    if (held_mod_mask != 0) {
+        ringReset();
+        ringAddModifierRestore(held_mod_mask, AHK_SENDLEVEL_2);
+        ringSendAtomic();
+    }
 }
 
 fn sendHotstringNativePayload(match: hotstrings.HotstringMatch, text: [*:0]const u16) void {
@@ -7534,14 +7552,23 @@ fn sendHotstringNativePayload(match: hotstrings.HotstringMatch, text: [*:0]const
         ringAddTapWithInfoTagged(VK_BACK, AHK_SENDLEVEL_2, 0);
     }
     if (held_mod_mask != 0) ringAddModifierRelease(held_mod_mask, AHK_SENDLEVEL_2);
+    ringSendAtomic();
+    Sleep(10);
+
+    // Keep Ctrl-down, V, and Ctrl-up in their own packet.  Some target
+    // windows can see only V when deletion and the paste chord share a packet.
+    ringReset();
     ringAddKeyWithInfoTagged(VK_CONTROL, 0, AHK_SENDLEVEL_2, 0);
     ringAddTapWithInfoTagged(0x56, AHK_SENDLEVEL_2, 0);
     ringAddKeyWithInfoTagged(VK_CONTROL, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2, 0);
-    if (!match.omit_end_char and match.end_char != 0) {
-        hotstringAddAsciiTap(match.end_char);
-    }
-    if (held_mod_mask != 0) ringAddModifierRestore(held_mod_mask, AHK_SENDLEVEL_2);
     ringSendAtomic();
+    Sleep(10);
+
+    if (held_mod_mask != 0) {
+        ringReset();
+        ringAddModifierRestore(held_mod_mask, AHK_SENDLEVEL_2);
+        ringSendAtomic();
+    }
 }
 
 fn sendHotstringCallback(match: hotstrings.HotstringMatch) void {
@@ -7570,9 +7597,6 @@ fn sendHotstringCallbackId(match: hotstrings.HotstringMatch, callbackId: i32) vo
     ringReset();
     while (i < match.backspace_count) : (i += 1) {
         ringAddTapFlushing(VK_BACK);
-    }
-    if (!match.omit_end_char and match.end_char != 0) {
-        hotstringAddAsciiTap(match.end_char);
     }
     ringSendAtomic();
 
@@ -8226,7 +8250,13 @@ inline fn markInstantComboSecondaryConsumed(skVK: i32, currentTime: i64) void {
     cancelKeyTimers(skVK);
     if (kbGet(skVK)) |skIt| {
         remove_active_virtual_modifier(skVK);
-        skIt.sf(FLAG_COMBO_TRIG);
+        // Keep the consumed instant-combo secondary in repeat mode too.  The
+        // normal callback-combo path removes its secondary from the buffer,
+        // allowing OS autorepeat to rescan the held primary.  Instant combos
+        // retain the secondary so its key-up can be resolved; without this
+        // marker, the repeated secondary keydown hits the existing-key early
+        // return and A+; / A+' only fire once.
+        skIt.sf(FLAG_COMBO_TRIG | FLAG_COMBO_RPT);
         skIt.cf(FLAG_MOD_ACT | FLAG_CHORD_PENDING);
         skIt.actionType = .modifier_used;
         rebuildUnreleasedModifierCounters();
@@ -8234,7 +8264,7 @@ inline fn markInstantComboSecondaryConsumed(skVK: i32, currentTime: i64) void {
     }
     var skData = KeyData{};
     skData.downTime = currentTime;
-    skData.sf(FLAG_COMBO_TRIG);
+    skData.sf(FLAG_COMBO_TRIG | FLAG_COMBO_RPT);
     skData.actionType = .modifier_used;
     kbPut(skVK, skData);
     ordAppend(skVK);
@@ -11806,6 +11836,13 @@ fn processNativeCapturedVK(vk: i32, is_down: bool) bool {
         const consumed = queueAnyHotkeyIfMatched(vk, qmk_mod_mask, is_down);
         if (consumed and !is_down) cleanupBufferedKeyAfterConsumedKeyUp(vk);
         if (!consumed) observePassthroughHotstring(vk, is_down);
+        // See matching comment in the Interception poll loop: a passthrough
+        // key can arrive while physical modifiers are held but were hidden
+        // from Windows by an earlier, unrelated suppressing hotkey. Restore
+        // them before letting this stroke fall through to CallNextHookEx.
+        if (!consumed and is_down and hiddenPhysicalModsFromOs() != 0) {
+            sendPhysicalModsBeforeNativeForward(AHK_SENDLEVEL_2, true);
+        }
         return consumed;
     }
 
@@ -12255,7 +12292,19 @@ fn subscriptionPollThreadProc(_: ?*anyopaque) callconv(.winapi) u32 {
                         const suppress = queueAnyHotkeyIfMatched(vk, qmk_mod_mask, isDown);
                         if (suppress and !isDown) cleanupBufferedKeyAfterConsumedKeyUp(vk);
                         if (!suppress) observePassthroughHotstring(vk, isDown);
-                        if (!suppress) _ = interception_send(ctx, device, @ptrCast(&stroke), 1);
+                        if (!suppress) {
+                            // A passthrough key (e.g. a plain letter) can arrive while
+                            // physical modifiers are still held but were previously
+                            // hidden from Windows by an unrelated suppressing hotkey
+                            // (releasePhysicalModsForSuppressingHotkey). Restore them
+                            // before forwarding, or Windows sees a bare keystroke
+                            // instead of the real physical modifier chord.
+                            if (isDown and hiddenPhysicalModsFromOs() != 0) {
+                                sendInterceptionNativeForwardBatch(ctx, device, &stroke);
+                            } else {
+                                _ = interception_send(ctx, device, @ptrCast(&stroke), 1);
+                            }
+                        }
                     } else {
                         const modMask = compute_modifiers_to_send();
                         const suppress = queueAnyHotkeyIfMatched(vk, modMask, isDown);
@@ -20196,7 +20245,8 @@ fn findStructuralHotkeyCandidates(vk: i32, active_mods: u16, is_down: bool) Stru
         if (hk.triggerVK != vk or hk.triggerKind != trigger_kind) continue;
         if (runtimeHotkeyModifiersAllow(hk, active_mods) and runtimePhysicalModifiersAllow(hk)) {
             result.count += 1;
-            result.has_contextual = result.has_contextual or hk.specificityMask != 0;
+            result.has_contextual = result.has_contextual or
+                hk.specificityMask != 0 or hk.contextKind != RUNTIME_CONTEXT_GLOBAL_KIND;
         }
     }
 
@@ -20329,11 +20379,18 @@ inline fn matchRuntimeHotkeyPass(vk: i32, active_mods: u16, is_down: bool, globa
         const source_pos: usize = @intCast(range.start + offset);
         const entry_index: usize = @intCast(index.sourceIndexes[source_pos]);
         const hk = g_runtimeHotkeys[entry_index];
+        if (runtimeHotkeyOverriddenByRuntime(entry_index)) continue;
+        if ((global_pass and hk.specificityMask != 0) or (!global_pass and hk.specificityMask == 0)) continue;
         if (@atomicLoad(i32, &g_runtimeHotkeysSuspended, .acquire) != 0 and !hk.suspendExempt) continue;
         if (hk.triggerKind != trigger_kind) continue;
+        // The ready bank is a context projection, but physical modifier
+        // chords must not be consumed solely because their structural row is
+        // registered. Recheck the context before returning a consuming row.
+        if (!global_pass and !runtimeHotkeyContextAllows(entry_index)) continue;
         if (shouldDeferBufferedOneLetterRuntimeHotkey(hk, is_down)) continue;
         if (shouldDeferRuntimeContextualTapHotkey(hk, is_down)) continue;
         if (!runtimePhysicalModifiersAllow(hk)) continue;
+        if (!runtimeHotkeyModifiersAllow(hk, active_mods)) continue;
         return @intCast(entry_index);
     }
     // Compiled rows are runtime rows. If an index publication handoff leaves
@@ -20370,8 +20427,12 @@ inline fn matchRuntimeContextualTapHotkeyPass(vk: i32, active_mods: u16, global_
         const source_pos: usize = @intCast(range.start + offset);
         const entry_index: usize = @intCast(index.sourceIndexes[source_pos]);
         const hk = g_runtimeHotkeys[entry_index];
+        if (runtimeHotkeyOverriddenByRuntime(entry_index)) continue;
+        if ((global_pass and hk.specificityMask != 0) or (!global_pass and hk.specificityMask == 0)) continue;
         if (hk.actionKind != 1 or hk.triggerKind != 0) continue;
         if (@atomicLoad(i32, &g_runtimeHotkeysSuspended, .acquire) != 0 and !hk.suspendExempt) continue;
+        if (!runtimeHotkeyModifiersAllow(hk, active_mods)) continue;
+        if (!global_pass and !runtimeHotkeyContextAllows(entry_index)) continue;
         if (shouldDeferRuntimeContextualTapHotkey(hk, true)) continue;
         if (!runtimePhysicalModifiersAllow(hk)) continue;
         return @intCast(entry_index);
@@ -20609,7 +20670,7 @@ inline fn queueAnyHotkeyIfMatched(vk: i32, active_mods: u16, is_down: bool) bool
     index = matchRuntimeHotkeyPass(vk, active_mods, true, true);
     if (index >= 0) {
         queueRuntimeHotkeyIndex(index, true);
-                const suppress = runtimeHotkeySuppressesOriginal(index);
+        const suppress = runtimeHotkeySuppressesOriginal(index);
         if (suppress) releasePhysicalModsForSuppressingHotkey();
         g_hotkey_consumed_down[vki] = suppress;
         return suppress;
@@ -22676,11 +22737,20 @@ export fn QMK_Paste(text: [*:0]const u16) callconv(.c) i32 {
     if (physicalKeyDownVK(0x12)) ringAddKeyWithInfo(0x12, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2); // generic Alt
     if (physicalKeyDownVK(0x11)) ringAddKeyWithInfo(0x11, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2); // generic Ctrl
     if (physicalKeyDownVK(0x10)) ringAddKeyWithInfo(0x10, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2); // generic Shift
+    ringSendAtomic();
+    Sleep(10);
+
+    // Keep Ctrl-down, V, and Ctrl-up together in a dedicated packet.
+    ringReset();
     ringAddKeyWithInfo(VK_CONTROL, 0, AHK_SENDLEVEL_2);
     ringAddTapWithInfoTagged(0x56, AHK_SENDLEVEL_2, 0);
     ringAddKeyWithInfo(VK_CONTROL, KEYEVENTF_KEYUP, AHK_SENDLEVEL_2);
+    ringSendAtomic();
+    Sleep(10);
+
+    ringReset();
     if (held_mod_mask != 0) ringAddModifierRestore(held_mod_mask, AHK_SENDLEVEL_2);
-    if (g_pasteMode == 0) ringSend() else ringSendAtomic();
+    ringSendAtomic();
 
     return 1;
 }
