@@ -1,15 +1,16 @@
-# QMKInterception.ahk
+## QMKInterception.ahk
 
 **What is QMKInterception.ahk?**
 
-This project aims to let you build your own custom-shortcuts beyond what AutoHotkey alone is typically capable of. This allows firmware-style keyboard behavior in AutoHotkey: home-row modifiers, layers, combos, chords, tap/hold actions, hotkeys, hotstrings, and context-aware shortcuts. Your mappings stay easy to write in AHK, while timing-sensitive keyboard processing runs in a native Zig core.
+This project aims to let you build your own custom-shortcuts beyond what AutoHotkey alone is typically capable of. 
 
-Projects such as QMK and ZMK provide powerful keyboard features at the firmware level, but normally require compatible hardware and firmware configuration.
+This allows firmware-style keyboard behavior in AutoHotkey like **home-row modifiers, combos, chords, tap/hold actions, hotkeys, hotstrings**, and context-aware shortcuts. 
 
-QMKInterception.ahk brings many of the same ideas to **any Windows keyboard** while keeping configuration in **AutoHotkey v2**.
+Your mappings stay easy to write in AHK, while timing-sensitive keyboard processing runs in a native Zig core.
+
+Projects such as QMK and ZMK provide powerful keyboard features at the firmware level (and partial inspiration for this project), but normally require compatible hardware and firmware configuration. QMKInterception.ahk brings many of the same ideas to **any Windows keyboard** while keeping configuration in **AutoHotkey v2**. 
 
 For example, you can:
-
 - tap `A` normally, but hold it to use it as `Ctrl`
 - hold `C` and use the right side of the keyboard as a numpad
 - press `J` + `K` together for `Escape`
@@ -93,7 +94,6 @@ The mappings are defined in AutoHotkey. QMK.ahk passes them into the native runt
 1. Read the **[Installation Guide](docs/INSTALL.md)** for the first setup and backend choice.
 2. Use the **[Tutorial](docs/TUTORIAL.md)** for the full API and backend behavior.
 3. Use the **[GUI Compiler Guide](docs/COMPILER_GUI.md)** only if you need to rebuild the native core.
-4. Open **[Quick_Demo.ahk](Quick_Demo.ahk)** for a runnable sanitized example.
 
 ### Basic setup
 
@@ -293,7 +293,6 @@ This means:
 ---
 
 ## Project history
-
-QMK.ahk began as a pure AutoHotkey implementation of QMK-like keyboard behavior. As the project grew, the timing-sensitive runtime was moved into Zig while keeping the user-facing configuration and callbacks in AutoHotkey.
-
+**Breaking Changes as of 9/5/2026**
+- This project began as a pure AutoHotkey implementation of QMK-like keyboard behavior. As the project grew, the timing-sensitive runtime was moved into native Zig while keeping the user-facing configuration and callbacks in AutoHotkey. Please see the legacy branch if needed, and the tutorial for up-to date syntax.
 The current design focuses on a small AHK API, runtime-configured shortcuts, low-latency native processing, and compatibility with existing AutoHotkey automation.
