@@ -6746,7 +6746,9 @@ fn sendInterceptionNativeForwardBatch(ctx: InterceptionContext, device: Intercep
         };
         batch_len += 1;
     }
-    batch[batch_len] = stroke.*;
+    var forwarded_stroke = stroke.*;
+    forwarded_stroke.information = @intCast(AHK_SENDLEVEL_2 & 0xFFFF_FFFF);
+    batch[batch_len] = forwarded_stroke;
     batch_len += 1;
     _ = sendFn(ctx, device, batch[0..batch_len].ptr, batch_len);
     clearPhysicalModsHiddenFromOs(held);
@@ -12318,7 +12320,9 @@ fn subscriptionPollThreadProc(_: ?*anyopaque) callconv(.winapi) u32 {
                             if (isDown) {
                                 sendInterceptionNativeForwardBatch(ctx, device, &stroke);
                             } else {
-                                _ = interception_send(ctx, device, @ptrCast(&stroke), 1);
+                                var forwarded_stroke = stroke;
+                                forwarded_stroke.information = @intCast(AHK_SENDLEVEL_2 & 0xFFFF_FFFF);
+                                _ = interception_send(ctx, device, @ptrCast(&forwarded_stroke), 1);
                             }
                         } else {
                             processKeyEventHot(vk, if (isDown) 1 else 0);
